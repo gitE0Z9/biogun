@@ -283,12 +283,40 @@ const UPS=[
 ];
 
 /* ───────── 音效 ───────── */
-let AC=null,muted=store.get('mute',false),nextBeat=0,beat=0;
-function audio(){if(!AC)try{AC=new (window.AudioContext||window.webkitAudioContext)()}catch{}AC?.resume?.()?.catch?.(()=>{})}
-function tone(f,f2,d,v=.08,type='sine',at=0){if(!AC||muted||AC.state!=='running')return;const t=AC.currentTime+at,o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(max(20,f2),t+d);g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(g).connect(AC.destination);o.start(t);o.stop(t+d)}
-const sfx={shoot:()=>tone([900,720,1100,300,640][cur],[420,980,500,120,260][cur],.08,.022,'triangle'),hit:()=>tone(240,160,.05,.02,'square'),nope:()=>tone(150,140,.07,.025,'square'),pop:()=>{tone(420,70,.18,.07,'triangle');tone(900,200,.08,.03)},hurt:()=>tone(190,50,.28,.13,'sawtooth'),get:()=>tone(740,1200,.07,.02),up:()=>[523,659,784,1047].forEach((f,i)=>tone(f,f,.2,.05,'triangle',i*.07)),boom:()=>{tone(120,28,.6,.2,'sine');tone(300,40,.35,.08,'sawtooth')},dash:()=>tone(260,760,.14,.045)};
-function music(){if(!AC||muted||mode!=='play'||AC.state!=='running')return;const t=AC.currentTime;if(nextBeat<t)nextBeat=t;while(nextBeat<t+.15){const b=beat%16,roots=[110,130.8,98,123.5],r=roots[floor(beat/16)%4]*[1,.94,.84,1.06,.89][L.i],at=nextBeat-t;
- if(b%4===0)tone(r/2,r/2.05,.32,.07,'triangle',at);if([0,3,6,10,12,14].includes(b))tone(r*[2,3,4,3,2.4,3.6][b%6],r*2,.16,.016,'sine',at);beat++;nextBeat+=wasBoss?.125:.155}}
+let AC=null,OUT,MUS,NB,muted=store.get('mute',false),nextBeat=0,beat=0;const last={};
+/* 全部聲音先進壓縮器再輸出：平常夠大聲，很多聲音疊在一起也不會破音 */
+function rig(ac){AC=ac;const c=ac.createDynamicsCompressor(),m=ac.createGain();c.threshold.value=-16;c.knee.value=10;c.ratio.value=8;c.attack.value=.003;c.release.value=.16;m.gain.value=.85;c.connect(m).connect(ac.destination);
+ OUT=ac.createGain();OUT.connect(c);MUS=ac.createGain();MUS.gain.value=.8;MUS.connect(c);
+ NB=ac.createBuffer(1,ac.sampleRate,ac.sampleRate);const d=NB.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}
+function audio(){if(!AC)try{rig(new (window.AudioContext||window.webkitAudioContext)())}catch{}if(AC?.state!=='running')AC?.resume?.()?.catch?.(()=>{})}
+const live=()=>AC&&!muted&&AC.state==='running';
+function env(src,d,v,at,pan,bus){const t=AC.currentTime+at,g=AC.createGain();g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(max(.0002,v),t+.006);g.gain.exponentialRampToValueAtTime(.0001,t+d);src.connect(g);let o=g;if(pan&&AC.createStereoPanner){o=AC.createStereoPanner();o.pan.value=pan;g.connect(o)}o.connect(bus||OUT);return t}
+function tone(f,f2,d,v=.2,type='sine',at=0,pan=0,bus){if(!live())return;const o=AC.createOscillator(),t=env(o,d,v,at,pan,bus);o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(max(20,f2),t+d);o.start(t);o.stop(t+d+.02)}
+/* 濾波噪音：黏液、噴濺、爆炸 */
+function hiss(f,f2,d,v=.2,q=1.2,at=0,pan=0,type='bandpass'){if(!live())return;const n=AC.createBufferSource(),l=AC.createBiquadFilter();n.buffer=NB;l.type=type;l.Q.value=q;n.connect(l);const t=env(l,d,v,at,pan);l.frequency.setValueAtTime(f,t);l.frequency.exponentialRampToValueAtTime(max(30,f2),t+d);n.start(t,Math.random()*.4,d+.02);n.stop(t+d+.02)}
+/* 同一種聲音間隔太短就略過，免得環狀彈幕一次疊十幾聲 */
+const gap=(k,s)=>{const t=AC?.currentTime||0;if(t<(last[k]??-9)+s)return false;last[k]=t;return true};
+const FOE={spike:(v,p)=>{hiss(1500,600,.1,v,2,0,p);tone(420,210,.1,v*.6,'triangle',0,p)},rna:(v,p)=>tone(1250,380,.13,v*.55,'triangle',0,p),needle:(v,p)=>{hiss(3600,1900,.06,v*.9,3,0,p);tone(880,330,.07,v*.4,'square',0,p)},ring:(v,p)=>tone(170,350,.17,v,'sine',0,p),bubble:(v,p)=>{tone(120,290,.26,v*1.2,'sine',0,p);hiss(500,900,.16,v*.5,2,0,p)},crys:(v,p)=>{tone(1900,1500,.07,v*.6,'triangle',0,p);tone(2500,2100,.06,v*.25,'sine',.03,p)},slime:(v,p)=>hiss(420,220,.14,v*1.6,1.5,0,p)};
+const sfx={
+ shoot(){if(!gap('shoot',.05))return;[()=>tone(430,860,.075,.2),()=>{tone(620,1150,.07,.17);hiss(2600,1500,.04,.07)},()=>{tone(880,430,.09,.18,'triangle');hiss(3200,1400,.05,.1)},()=>{tone(170,330,.15,.28);hiss(700,1200,.09,.1)},()=>{tone(520,190,.12,.2,'triangle');hiss(1200,3000,.1,.14)}][cur]()},
+ hit(){if(gap('hit',.055))hiss(950,420,.06,.2,1.6)},
+ nope(){if(gap('nope',.1)){tone(190,150,.08,.12,'square')}},
+ pop(){if(gap('pop',.04)){tone(260,900,.1,.26);hiss(1500,350,.17,.26);tone(150,60,.16,.22)}},
+ hurt(){tone(230,70,.28,.3,'sawtooth');hiss(800,200,.25,.36)},
+ get(){if(gap('get',.045))tone(720,1300,.08,.13)},
+ up(){[523,659,784,1047].forEach((f,i)=>tone(f,f,.26,.2,'triangle',i*.075))},
+ boom(){tone(150,34,.7,.6);hiss(1600,90,.65,.6,.7,0,0,'lowpass');tone(300,80,.25,.25,'triangle')},
+ dash(){hiss(500,2600,.18,.3,1.4);tone(240,620,.14,.12)},
+ foe(k,x,y){const d=hypot(x-P.x,y-P.y);if(mode==='play'&&d<950&&live()&&gap('foe'+k,.09))FOE[k]?.(.3*(1-d/1150),clamp((x-P.x)/700,-.8,.8))},
+ acid(x,y){const d=hypot(x-P.x,y-P.y);if(d<800&&live()&&gap('acid',.12))hiss(2400,700,.2,.15*(1-d/900),1.5,0,clamp((x-P.x)/700,-.8,.8))},
+ alarm(){if(gap('alarm',.8))for(let i=0;i<3;i++){tone(784,784,.11,.2,'triangle',i*.17);tone(587,587,.11,.18,'triangle',i*.17+.085)}},
+ charge(){tone(90,420,.7,.3,'sawtooth');hiss(300,2200,.7,.2,2)},
+ tcell(){tone(98,98,.5,.3,'sawtooth');tone(147,147,.5,.2,'sawtooth',.08);tone(196,294,.45,.24,'triangle',.18);hiss(300,1200,.4,.2)},
+ bite(){if(gap('bite',.12)){tone(140,75,.12,.3,'triangle');hiss(700,250,.1,.2)}},
+ ab(){[880,1109,1319,1760,2217].forEach((f,i)=>tone(f,f*1.01,.3,.13,'sine',i*.05));hiss(2500,6000,.3,.08)}
+};
+function music(){if(!live()||mode!=='play')return;const t=AC.currentTime;if(nextBeat<t)nextBeat=t;while(nextBeat<t+.15){const b=beat%16,roots=[110,130.8,98,123.5],r=roots[floor(beat/16)%4]*[1,.94,.84,1.06,.89][L.i],at=nextBeat-t;
+ if(b%4===0){tone(r,r*.985,.36,.2,'triangle',at,0,MUS);tone(r*2,r*1.98,.2,.07,'sine',at,0,MUS)}if([0,3,6,10,12,14].includes(b))tone(r*[2,3,4,3,2.4,3.6][b%6]*2,r*[2,3,4,3,2.4,3.6][b%6]*2,.22,.085,'sine',at,b%4?.25:-.25,MUS);beat++;nextBeat+=wasBoss?.125:.155}}
 
 /* ───────── 遊戲邏輯 ───────── */
 const text=(x,y,s,c=INK)=>{if(texts.length<40)texts.push({x,y,s,c,t:.8})};
@@ -298,7 +326,7 @@ function spawn(k,x,y,o={}){const t=TYPES[k],m=1+endless*.3+(t.boss?0:L.i*.1)+(ha
  if(!seen[k]&&k!=='enz'&&mode==='play'){seen[k]=1;toast((t.boss?'首領：':'發現：')+t.name,`武器是${t.weapon}。${t.tip}`,t.boss?6:4.5)}
  if(t.boss){wasBoss=e;if(k==='Bsta')enzymes(e)}return e}
 const enzymes=b=>{for(let i=0;i<5;i++)spawn('enz',b.x,b.y,{own:b,slot:i/5*TAU})};
-const shot=(k,x,y,a,sp,d,o={})=>{if(eb.length<260)eb.push({k,x,y,vx:cos(a)*sp,vy:sin(a)*sp,a,d,r:k==='bubble'?34:k==='ring'||k==='slime'?18:9,t:5,age:0,...o})};
+const shot=(k,x,y,a,sp,d,o={})=>{sfx.foe(k,x,y);if(eb.length<260)eb.push({k,x,y,vx:cos(a)*sp,vy:sin(a)*sp,a,d,r:k==='bubble'?34:k==='ring'||k==='slime'?18:9,t:5,age:0,...o})};
 const ringShot=(k,e,n,sp,d,off=0)=>{for(let i=0;i<n;i++){const a=i/n*TAU+off;shot(k,e.x+cos(a)*e.r,e.y+sin(a)*e.r,a,sp,d)}};
 const fan=(k,e,n,w,sp,d)=>{const a=atan2(P.y-e.y,P.x-e.x);for(let i=0;i<n;i++){const b=a+(n>1?(i/(n-1)-.5)*w:0);shot(k,e.x+cos(b)*e.r,e.y+sin(b)*e.r,b,sp,d)}};
 function startWave(){
@@ -331,17 +359,17 @@ function kill(e,w){
  if(e.t.boss){wasBoss=null;shake=26;sfx.boom();eb.length=0;for(const o of en)if(o!==e&&!o.gone){o.gone=1;burst(o.x,o.y,col,6)}}else sfx.pop()}
 function blastNO(){if(P.noCd>0||mode!=='play')return;P.noCd=P.noMax;shake=14;sfx.boom();clouds.push({no:1,x:P.x,y:P.y,r:360,t:.55});for(const b of eb)if(hypot(b.x-P.x,b.y-P.y)<360)b.t=0;for(const e of en)if(!e.gone&&hypot(e.x-P.x,e.y-P.y)<360+e.r){damage(e,75*P.dmg,null);const a=atan2(e.y-P.y,e.x-P.x);if(!e.t.boss){e.vx+=cos(a)*420;e.vy+=sin(a)*420;e.dock=null}}}
 function dash(){if(P.dashCd>0||mode!=='play')return;P.dash=.18;P.dashCd=1.6;sfx.dash()}
-function callT(){if(P.im<100||mode!=='play')return;P.im=0;allies.push({k:'T',x:P.x,y:P.y-50,r:46,t:16,cd:0,ph:0});toast('T 細胞抵達','會主動追擊，用穿孔素處決病原體。',2.4);sfx.up()}
-function callY(){if(P.im<100||mode!=='play')return;P.im=0;for(let i=0;i<14;i++)allies.push({k:'Y',x:P.x,y:P.y,r:14,t:14,ph:i/14*TAU,a:0});toast('抗體釋出','被標記的病原體會變慢，受到的傷害 +50%。',2.4);sfx.up()}
+function callT(){if(P.im<100||mode!=='play')return;P.im=0;allies.push({k:'T',x:P.x,y:P.y-50,r:46,t:16,cd:0,ph:0});toast('T 細胞抵達','會主動追擊，用穿孔素處決病原體。',2.4);sfx.tcell()}
+function callY(){if(P.im<100||mode!=='play')return;P.im=0;for(let i=0;i<14;i++)allies.push({k:'Y',x:P.x,y:P.y,r:14,t:14,ph:i/14*TAU,a:0});toast('抗體釋出','被標記的病原體會變慢，受到的傷害 +50%。',2.4);sfx.ab()}
 function allyStep(dt){for(const c of allies){c.t-=dt;let b=1e9,g=null;for(const e of en)if(!e.gone&&(c.k==='T'||!(e.tag>0)&&!e.aim)){const d=hypot(e.x-c.x,e.y-c.y)-e.r;if(d<b){b=d;g=e}}
-  if(c.k==='T'){const q=g||P,d=hypot(q.x-c.x,q.y-c.y)||1,stop=g?g.r+c.r*.7:110;c.a=atan2(q.y-c.y,q.x-c.x);if(d>stop){c.x+=(q.x-c.x)/d*290*dt;c.y+=(q.y-c.y)/d*290*dt}c.cd-=dt;if(g&&d<stop+16&&c.cd<0){c.cd=.4;c.hit=1;for(let i=0;i<5;i++)burst(g.x+rnd(-g.r,g.r)*.6,g.y+rnd(-g.r,g.r)*.6,'#9fe0ff',1,90);damage(g,48*P.dmg,null)}c.hit=max(0,(c.hit||0)-dt*5)}
+  if(c.k==='T'){const q=g||P,d=hypot(q.x-c.x,q.y-c.y)||1,stop=g?g.r+c.r*.7:110;c.a=atan2(q.y-c.y,q.x-c.x);if(d>stop){c.x+=(q.x-c.x)/d*290*dt;c.y+=(q.y-c.y)/d*290*dt}c.cd-=dt;if(g&&d<stop+16&&c.cd<0){c.cd=.4;c.hit=1;sfx.bite();for(let i=0;i<5;i++)burst(g.x+rnd(-g.r,g.r)*.6,g.y+rnd(-g.r,g.r)*.6,'#9fe0ff',1,90);damage(g,48*P.dmg,null)}c.hit=max(0,(c.hit||0)-dt*5)}
   else if(g&&b<760){g.aim=1;c.a=atan2(g.y-c.y,g.x-c.x);c.x+=cos(c.a)*520*dt;c.y+=sin(c.a)*520*dt;if(hypot(g.x-c.x,g.y-c.y)<g.r+12){g.tag=9;c.t=0;damage(g,15*P.dmg,null)}}
   else{const x=P.x+cos(c.ph+time*2)*74,y=P.y+sin(c.ph+time*2)*74;c.x+=(x-c.x)*min(1,dt*8);c.y+=(y-c.y)*min(1,dt*8);c.a=c.ph+time*2}}
  for(const e of en)e.aim=0;allies=allies.filter(c=>c.t>0)}
 const inside=(o,pad)=>{if(L.axon){const[S,W,E]=L.axon,x0=Math.sqrt(S*S-W*W);if(o.x>x0){o.y=clamp(o.y,pad-W,W-pad);o.x=min(o.x,E-pad);return}if(o.x>0&&Math.abs(o.y)<=W-pad)return}
  const a=atan2(o.y,o.x),r=edge(a)-pad,d=hypot(o.x,o.y);if(d>r){o.x=cos(a)*r;o.y=sin(a)*r;return false}return true};
 const integrity=()=>orgs.reduce((s,o)=>s+max(0,o.hp),0)/orgs.reduce((s,o)=>s+o.max,0);
-function hitOrg(o,d){if(o.hp<=0)return;o.hp-=d;o.hit=1;o.calm=0;if(o.hp>0&&o.hp<o.max*.45&&!o.warn&&mode==='play'){o.warn=1;toast(ORG[o.t]+'告急','小地圖上閃紅圈的就是它，清掉附近的病原體就會自行修復。',2.6);tone(660,440,.3,.06,'square')}if(o.hp<=0){o.hp=0;burst(o.x,o.y,'#8f8a92',26,300);shake=max(shake,10);sfx.boom();toast({nuc:'細胞核失守',mito:'粒線體停擺',golgi:'高基氏體瓦解',lyso:'溶酶體破裂',hb:'血紅素被吃光'}[o.t],JOB[o.t].lost+'撐過這一波，細胞會把它重建回來。',2.4);
+function hitOrg(o,d){if(o.hp<=0)return;o.hp-=d;o.hit=1;o.calm=0;if(o.hp>0&&o.hp<o.max*.45&&!o.warn&&mode==='play'){o.warn=1;toast(ORG[o.t]+'告急','小地圖上閃紅圈的就是它，清掉附近的病原體就會自行修復。',2.6);sfx.alarm()}if(o.hp<=0){o.hp=0;burst(o.x,o.y,'#8f8a92',26,300);shake=max(shake,10);sfx.boom();toast({nuc:'細胞核失守',mito:'粒線體停擺',golgi:'高基氏體瓦解',lyso:'溶酶體破裂',hb:'血紅素被吃光'}[o.t],JOB[o.t].lost+'撐過這一波，細胞會把它重建回來。',2.4);
  }if(mode==='play'&&(integrity()<.3||(L.nuclei.length&&orgs.every(q=>q.t!=='nuc'||q.hp<=0))))over('細胞凋亡','胞器損失過多，細胞啟動了自我毀滅程序。')}
 function think(e,dt){
  const t=e.t,dx=P.x-e.x,dy=P.y-e.y,d=hypot(dx,dy)||1,near=d<760;e.age+=dt;e.cd-=dt;e.hit=max(0,e.hit-dt*7);e.tag=max(0,(e.tag||0)-dt);let tx=0,ty=0,sp=t.sp*(e.tag>0?.55:1)*(e.k==='rab'&&L.axon&&e.x>850?1.5:1);
@@ -367,7 +395,7 @@ function think(e,dt){
   if(d>270){tx=dx/d;ty=dy/d}const rage=e.hp<e.max*.5;if(e.k==='Brab'){let q=((atan2(dy,dx)-e.a+PI*3)%TAU)-PI;if(q<-PI)q+=TAU;e.a+=q*min(1,dt*2.5)}else e.a+=dt*(e.k==='Bcov'?.35:.12);
   if(e.cd<0){e.n++;
    if(e.k==='Bcov'){if(e.n%9<6){ringShot('spike',e,rage?14:10,215,9,e.n*.19);e.cd=.55}else if(e.n%9<8){fan('rna',e,rage?7:5,1.1,250,11);e.cd=.8}else{if(en.length<16)for(let i=0;i<3;i++)spawn('flu',e.x+rnd(-90,90),e.y+rnd(-90,90));e.cd=1.8}}
-   else if(e.k==='Brab'){const q=e.n%9;if(q<4){ringShot('spike',e,rage?16:12,225,10,e.n*.21);e.cd=.65}else if(q<6){fan('rna',e,rage?7:5,1,260,11);e.cd=.8}else if(q===6){text(e.x,e.y-120,'蓄力！',VEN);e.hit=1;tone(120,480,.7,.09,'sawtooth');e.cd=.8}else if(q===7){e.vx=cos(e.a)*1700;e.vy=sin(e.a)*1700;e.cd=1.1}else{if(en.length<16)for(let i=0;i<3;i++)spawn('rab',e.x+rnd(-80,80),e.y+rnd(-80,80));e.cd=1.2}}
+   else if(e.k==='Brab'){const q=e.n%9;if(q<4){ringShot('spike',e,rage?16:12,225,10,e.n*.21);e.cd=.65}else if(q<6){fan('rna',e,rage?7:5,1,260,11);e.cd=.8}else if(q===6){text(e.x,e.y-120,'蓄力！',VEN);e.hit=1;sfx.charge();e.cd=.8}else if(q===7){e.vx=cos(e.a)*1700;e.vy=sin(e.a)*1700;e.cd=1.1}else{if(en.length<16)for(let i=0;i<3;i++)spawn('rab',e.x+rnd(-80,80),e.y+rnd(-80,80));e.cd=1.2}}
    else if(e.k==='Bblo'){const q=e.n%7;if(q<4){ringShot('crys',e,rage?15:11,185,10,e.n*.23);e.cd=.75}else if(q<6){fan('crys',e,rage?9:6,.9,290,10);e.cd=.8}else{if(en.length<26)for(let i=0;i<(rage?8:5);i++)spawn('mer',e.x+cos(i)*115,e.y+sin(i)*115);e.cd=1.8}}
    else if(e.k==='Bsta'){if(e.n%6<4){ringShot('ring',e,rage?12:9,150,12,e.n*.3);e.cd=rage?.95:1.2}else if(e.n%6===4){fan('ring',e,rage?6:4,.9,250,12);e.cd=1}else{if(en.length<18)spawn('sta',e.x+rnd(-90,90),e.y+130);e.cd=1.6}
     if(!en.some(o=>o.k==='enz'&&!o.gone)){e.re=(e.re||0)+1;if(e.re===7){e.re=0;enzymes(e);toast('β-內醯胺酶再生','酵素存在時，青黴素對首領無效。',2.4)}}}
@@ -400,7 +428,7 @@ function step(dt){
  for(const o of orgs){o.dk=0;o.calm+=dt;if(o.hp>0&&o.calm>3)o.hp=min(o.max,o.hp+o.max*.03*dt);if(o.hp>o.max*.7)o.warn=0}
  for(const o of orgs){o.act=max(0,o.act-dt);if(o.hp<=0||!en.length)continue;o.cd-=dt;if(o.cd>0)continue;
   if(o.t==='lyso'){let b=430,g=null;for(const e of en)if(!e.gone){const d=hypot(e.x-o.x,e.y-o.y)-e.r;if(d<b){b=d;g=e}}
-   if(g){const a=atan2(g.y-o.y,g.x-o.x);ab.push({x:o.x+cos(a)*50,y:o.y+sin(a)*50,a,g,t:1.6});o.cd=1.1;o.act=1.4;o.hit=max(o.hit,.8);if(hypot(o.x-P.x,o.y-P.y)<800)tone(300,520,.1,.018)}else o.cd=.2}
+   if(g){const a=atan2(g.y-o.y,g.x-o.x);ab.push({x:o.x+cos(a)*50,y:o.y+sin(a)*50,a,g,t:1.6});o.cd=1.1;o.act=1.4;o.hit=max(o.hit,.8);sfx.acid(o.x,o.y)}else o.cd=.2}
   else if(o.t==='golgi'){o.cd=9;o.hit=1;drops.push({k:'ves',x:o.x,y:o.y,t:20})}}
  for(const b of ab){b.t-=dt;if(!b.g.gone)b.a=atan2(b.g.y-b.y,b.g.x-b.x);b.x+=cos(b.a)*430*dt;b.y+=sin(b.a)*430*dt;for(const e of en)if(b.t>0&&!e.gone&&hypot(e.x-b.x,e.y-b.y)<e.r+8){b.t=0;burst(b.x,b.y,'#8fe3c4',5,130);damage(e,16,null)}}
  ab=ab.filter(b=>b.t>0);
@@ -491,7 +519,7 @@ function drawGuns(){const n=ng();$('guns').innerHTML=GUNS.slice(0,n).map((w,i)=>
 const setGun=i=>{const n=ng();cur=(i+n)%n;drawGuns()};
 $('guns').addEventListener('click',e=>{const b=e.target.closest('[data-g]');if(b){setGun(+b.dataset.g);b.blur()}});
 $('bNO').onclick=e=>{blastNO();e.currentTarget.blur()};$('bDash').onclick=e=>{dash();e.currentTarget.blur()};$('bT').onclick=e=>{callT();e.currentTarget.blur()};$('bY').onclick=e=>{callY();e.currentTarget.blur()};$('pause').onclick=pause;
-const muteT=()=>$('mute').textContent=muted?'音效關':'音效開';$('mute').onclick=e=>{muted=!muted;store.set('mute',muted);muteT();e.currentTarget.blur()};muteT();
+const muteT=()=>$('mute').textContent=muted?'音效關':'音效開';$('mute').onclick=e=>{muted=!muted;store.set('mute',muted);muteT();audio();if(!muted)setTimeout(sfx.up,60);e.currentTarget.blur()};muteT();
 
 /* ───────── 輸入 ───────── */
 const K={},mouse={x:innerWidth/2,y:0,down:false},stick={l:{x:0,y:0},r:{x:0,y:0}};let touch=matchMedia('(pointer:coarse)').matches,auto=false;
@@ -608,7 +636,7 @@ function frame(t){
  else if(mode==='play'){step(dt);const la=touch?0:.12,k=1-Math.exp(-7*dt);cam.x+=(P.x+(touch?0:(mouse.x-innerWidth/2)*la)-cam.x)*k;cam.y+=(P.y+(touch?0:(mouse.y-innerHeight/2)*la)-cam.y)*k;music();hud()}
  render();requestAnimationFrame(frame)}
 /* 供除錯與自動測試使用 */
-window.biogun={callT,callY,jump,GUNS,get res(){return res},get allies(){return allies},set hard(v){hard=v},step,begin,choose,setGun,K,mouse,blastNO,dash,startEndless,get s(){return{mode,P,en,eb,orgs,wave,score,endless,L,cur,Z,cam,ci:integrity()}}};
+window.biogun={sfx,rig,music,callT,callY,jump,GUNS,get res(){return res},get allies(){return allies},set hard(v){hard=v},step,begin,choose,setGun,K,mouse,blastNO,dash,startEndless,get s(){return{mode,P,en,eb,orgs,wave,score,endless,L,cur,Z,cam,ci:integrity()}}};
 menu();requestAnimationFrame(frame);
 }
 </script>
